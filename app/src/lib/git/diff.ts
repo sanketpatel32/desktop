@@ -295,6 +295,12 @@ export async function getBranchMergeBaseChangedFiles(
   )
 }
 
+/**
+ * Get the union of files touched across a contiguous commit range.
+ *
+ * Unlike a tree diff, this includes files whose changes were reverted by a
+ * later commit in the range.
+ */
 export async function getCommitRangeChangedFiles(
   repository: Repository,
   shas: ReadonlyArray<string>,
@@ -307,14 +313,18 @@ export async function getCommitRangeChangedFiles(
   const oldestCommitRef = useNullTreeSHA ? NullTreeSHA : `${shas[0]}^`
   const latestCommitRef = shas.at(-1) ?? '' // can't be undefined since shas.length > 0
   const baseArgs = [
-    'diff',
-    oldestCommitRef,
-    latestCommitRef,
+    'log',
     '-C',
     '-M',
-    '-z',
+    '-m',
+    '--first-parent',
+    '--no-show-signature',
     '--raw',
+    '--format=format:',
     '--numstat',
+    '-z',
+    '--end-of-options',
+    `${oldestCommitRef}..${latestCommitRef}`,
     '--',
   ]
 
@@ -335,7 +345,20 @@ export async function getCommitRangeChangedFiles(
     return getCommitRangeChangedFiles(repository, shas, useNullTreeSHA)
   }
 
-  return parseRawLogWithNumstat(stdout, latestCommitRef, oldestCommitRef)
+  const changesetData = parseRawLogWithNumstat(
+    stdout,
+    latestCommitRef,
+    oldestCommitRef
+  )
+  const filesByPath = new Map<string, CommittedFileChange>()
+
+  for (const file of changesetData.files) {
+    if (!filesByPath.has(file.path)) {
+      filesByPath.set(file.path, file)
+    }
+  }
+
+  return { ...changesetData, files: Array.from(filesByPath.values()) }
 }
 
 /**

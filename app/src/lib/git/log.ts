@@ -293,6 +293,10 @@ export function parseRawLogWithNumstat(
 
   for (let i = 0; i < lines.length - 1; i++) {
     const line = lines[i]
+    if (line.length === 0) {
+      continue
+    }
+
     if (line.startsWith(':')) {
       const lineComponents = line.split(' ')
       const srcMode = forceUnwrap(

@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert'
 import * as path from 'path'
-import { appendFile, writeFile } from 'fs/promises'
+import { appendFile, mkdir, writeFile } from 'fs/promises'
 
 import { Repository } from '../../../src/models/repository'
 import {
@@ -32,6 +32,7 @@ import {
   getBranchMergeBaseChangedFiles,
   getBranchMergeBaseDiff,
   getCommitDiff,
+  getCommitRangeChangedFiles,
   getCommitRangeDiff,
   git,
 } from '../../../src/lib/git'
@@ -712,6 +713,95 @@ describe('git/diff', () => {
       assert(diff.status.commitChanged)
       assert(diff.status.modifiedChanges)
       assert(diff.status.untrackedChanges)
+    })
+  })
+
+  describe('getCommitRangeChangedFiles', () => {
+    it('counts every unique path touched across the selected commits', async t => {
+      const repository = await setupEmptyRepository(t)
+      await mkdir(path.join(repository.path, 'web/themes/elite'), {
+        recursive: true,
+      })
+
+      await makeCommit(repository, {
+        entries: [
+          { path: 'web/home.php', contents: 'base\n' },
+          { path: 'web/themes/elite/home.php', contents: 'theme base\n' },
+          { path: 'reverted.txt', contents: 'base\n' },
+        ],
+        commitMessage: 'initial',
+      })
+      await makeCommit(repository, {
+        entries: [
+          { path: 'web/home.php', contents: 'base\nchanged\n' },
+          {
+            path: 'web/themes/elite/home.php',
+            contents: 'theme base\nchanged\n',
+          },
+          { path: 'reverted.txt', contents: 'base\nchanged\n' },
+        ],
+        commitMessage: 'modify files',
+      })
+      await makeCommit(repository, {
+        entries: [{ path: 'added.txt', contents: 'added\n' }],
+        commitMessage: 'add file',
+      })
+      await makeCommit(repository, {
+        entries: [{ path: 'reverted.txt', contents: 'base\n' }],
+        commitMessage: 'revert file',
+      })
+
+      const revParse = async (ref: string) => {
+        const result = await exec(['rev-parse', ref], repository.path)
+        assert.strictEqual(result.exitCode, 0, result.stderr)
+        return result.stdout.trim()
+      }
+      const shas = await Promise.all([
+        revParse('HEAD~2'),
+        revParse('HEAD~1'),
+        revParse('HEAD'),
+      ])
+
+      const changesetData = await getCommitRangeChangedFiles(repository, shas)
+
+      assert.deepStrictEqual(
+        changesetData.files.map(f => f.path).sort(),
+        [
+          'added.txt',
+          'reverted.txt',
+          'web/home.php',
+          'web/themes/elite/home.php',
+        ].sort()
+      )
+      assert.strictEqual(changesetData.linesAdded, 4)
+      assert.strictEqual(changesetData.linesDeleted, 1)
+    })
+
+    it('includes files from the initial commit in a range', async t => {
+      const repository = await setupEmptyRepository(t)
+
+      await makeCommit(repository, {
+        entries: [{ path: 'initial.txt', contents: 'initial\n' }],
+        commitMessage: 'initial',
+      })
+      await makeCommit(repository, {
+        entries: [{ path: 'second.txt', contents: 'second\n' }],
+        commitMessage: 'second',
+      })
+
+      const revParse = async (ref: string) => {
+        const result = await exec(['rev-parse', ref], repository.path)
+        assert.strictEqual(result.exitCode, 0, result.stderr)
+        return result.stdout.trim()
+      }
+      const shas = await Promise.all([revParse('HEAD~1'), revParse('HEAD')])
+
+      const changesetData = await getCommitRangeChangedFiles(repository, shas)
+
+      assert.deepStrictEqual(changesetData.files.map(f => f.path).sort(), [
+        'initial.txt',
+        'second.txt',
+      ])
     })
   })
 
